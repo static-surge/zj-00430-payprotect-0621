@@ -1,0 +1,18 @@
+{
+  "name": "rare-drug-separate-payment",
+  "version": "1.0.0",
+  "description": "罕见病药品单独支付服务端系统",
+  "main": "src/app.js",
+  "scripts": {
+    "start": "node src/app.js",
+    "dev": "node --watch src/app.js",
+    "init-db": "node src/db/init.js",
+    "seed": "node src/db/seed.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "better-sqlite3": "^11.0.0",
+    "cors": "^2.8.5",
+    "dayjs": "^1.11.11"
+  }
+}
