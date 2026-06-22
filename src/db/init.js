@@ -142,6 +142,7 @@ CREATE TABLE IF NOT EXISTS prescriptions (
   expire_date DATE,
   status TEXT DEFAULT 'valid' CHECK(status IN ('valid', 'used', 'expired', 'revoked')),
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (patient_id) REFERENCES patients(id),
   FOREIGN KEY (drug_id) REFERENCES drugs(id),
   FOREIGN KEY (institution_id) REFERENCES institutions(id)

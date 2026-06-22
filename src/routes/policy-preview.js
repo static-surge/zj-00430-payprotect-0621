@@ -2,6 +2,7 @@ const express = require("express");
 const router = express.Router();
 const db = require("../db");
 const dayjs = require("dayjs");
+const { reversalRules, RULE_VERSION } = require("../rules");
 
 function getAffectedNewApplications(drugId, proposedChanges, today) {
   const {
@@ -115,7 +116,9 @@ function getAffectedExpiringQualifications(drugId, proposedChanges, today) {
   } = proposedChanges;
 
   const warningPeriod = 30;
-  const warningDate = dayjs(today).add(warningPeriod, "day").format("YYYY-MM-DD");
+  const warningDate = dayjs(today)
+    .add(warningPeriod, "day")
+    .format("YYYY-MM-DD");
 
   let whereClause = `
     WHERE a.drug_id = ? 
@@ -150,7 +153,10 @@ function getAffectedExpiringQualifications(drugId, proposedChanges, today) {
 
   const results = qualifications.map((qual) => {
     const impacts = [];
-    const daysRemaining = dayjs(qual.effective_end_date).diff(dayjs(today), "day");
+    const daysRemaining = dayjs(qual.effective_end_date).diff(
+      dayjs(today),
+      "day",
+    );
 
     if (newEndDate && newEndDate < qual.effective_end_date) {
       impacts.push({
@@ -331,119 +337,14 @@ function getAffectedHistoricalPatients(drugId, proposedChanges, today) {
 }
 
 function getProtectedSettlements(drugId, proposedChanges, today) {
-  const {
-    start_date: newStartDate,
-    end_date: newEndDate,
-    payment_ratio: newPaymentRatio,
-    max_amount_per_year: newMaxAmount,
-    institution_ids: newInstitutionIds,
-  } = proposedChanges;
-
-  let whereClause = `
-    WHERE s.drug_id = ? 
-      AND s.is_settled = 1
-      AND s.settle_type = 'normal'
-  `;
-  const params = [drugId];
-
-  if (newEndDate) {
-    whereClause += " AND s.settle_date <= ?";
-    params.push(newEndDate);
-  }
-
-  const settlements = db
-    .prepare(
-      `
-    SELECT s.*, p.name as patient_name, p.id_card,
-           d.drug_name, d.drug_code, d.spec,
-           i.name as institution_name, i.code as institution_code,
-           a.apply_no, a.effective_start_date, a.effective_end_date,
-           a.status as application_status
-    FROM separate_payment_settlements s
-    LEFT JOIN patients p ON s.patient_id = p.id
-    LEFT JOIN drugs d ON s.drug_id = d.id
-    LEFT JOIN institutions i ON s.institution_id = i.id
-    LEFT JOIN separate_payment_applications a ON s.application_id = a.id
-    ${whereClause}
-    ORDER BY s.settle_date DESC
-  `,
-    )
-    .all(...params);
-
-  const results = settlements.map((settle) => {
-    const protections = [];
-
-    protections.push({
-      type: "legal_protection",
-      severity: "high",
-      message: "该结算记录已完成，受医保政策保护，不得冲销或调整",
-    });
-
-    if (newEndDate && settle.settle_date <= newEndDate) {
-      protections.push({
-        type: "policy_protection",
-        severity: "high",
-        message: `结算日期(${settle.settle_date})在新政策截止日期(${newEndDate})前，按原政策执行，不受调整影响`,
-      });
-    }
-
-    if (newStartDate && settle.settle_date < newStartDate) {
-      protections.push({
-        type: "policy_protection",
-        severity: "high",
-        message: `结算日期(${settle.settle_date})在新政策生效日期(${newStartDate})前，按原政策执行，不受调整影响`,
-      });
-    }
-
-    if (newPaymentRatio !== undefined && newPaymentRatio !== null) {
-      protections.push({
-        type: "payment_ratio",
-        severity: "info",
-        message: `待遇比例调整不影响已结算记录，该记录按 ${(settle.payment_ratio * 100).toFixed(1)}% 比例已完成支付`,
-      });
-    }
-
-    if (newMaxAmount !== undefined && newMaxAmount !== null) {
-      protections.push({
-        type: "max_amount",
-        severity: "info",
-        message: `年度限额调整不影响已结算记录，该记录费用 ${settle.total_amount.toFixed(2)} 元已计入原年度限额`,
-      });
-    }
-
-    if (newInstitutionIds && Array.isArray(newInstitutionIds)) {
-      protections.push({
-        type: "institution",
-        severity: "info",
-        message: `适用机构调整不影响已结算记录，该记录在 ${settle.institution_name} 完成结算，不受影响`,
-      });
-    }
-
-    return {
-      ...settle,
-      is_protected: true,
-      cannot_be_reversed: true,
-      protections,
-      protection_summary: {
-        high: protections.filter((p) => p.severity === "high").length,
-        medium: protections.filter((p) => p.severity === "medium").length,
-        info: protections.filter((p) => p.severity === "info").length,
-      },
-    };
-  });
-
-  const totalAmount = results.reduce((sum, s) => sum + s.total_amount, 0);
-  const totalInsurancePay = results.reduce((sum, s) => sum + s.insurance_pay, 0);
-  const totalSelfPay = results.reduce((sum, s) => sum + s.self_pay, 0);
-
+  const result = reversalRules.getProtectedSettlements(
+    drugId,
+    proposedChanges,
+    today,
+  );
   return {
-    count: results.length,
-    summary: {
-      total_amount: parseFloat(totalAmount.toFixed(2)),
-      total_insurance_pay: parseFloat(totalInsurancePay.toFixed(2)),
-      total_self_pay: parseFloat(totalSelfPay.toFixed(2)),
-    },
-    list: results,
+    ...result,
+    rule_version: RULE_VERSION,
   };
 }
 
@@ -508,15 +409,32 @@ router.post("/:drugId/preview", (req, res) => {
   if (changeTypes.length === 0) {
     return res.json({
       code: 400,
-      message: "请至少指定一项政策调整内容（起止日期、待遇比例、年度限额或适用机构）",
+      message:
+        "请至少指定一项政策调整内容（起止日期、待遇比例、年度限额或适用机构）",
       data: null,
     });
   }
 
-  const newApplications = getAffectedNewApplications(drugId, proposedChanges, today);
-  const expiringQualifications = getAffectedExpiringQualifications(drugId, proposedChanges, today);
-  const historicalPatients = getAffectedHistoricalPatients(drugId, proposedChanges, today);
-  const protectedSettlements = getProtectedSettlements(drugId, proposedChanges, today);
+  const newApplications = getAffectedNewApplications(
+    drugId,
+    proposedChanges,
+    today,
+  );
+  const expiringQualifications = getAffectedExpiringQualifications(
+    drugId,
+    proposedChanges,
+    today,
+  );
+  const historicalPatients = getAffectedHistoricalPatients(
+    drugId,
+    proposedChanges,
+    today,
+  );
+  const protectedSettlements = getProtectedSettlements(
+    drugId,
+    proposedChanges,
+    today,
+  );
 
   const totalImpacted =
     newApplications.count +
@@ -534,6 +452,7 @@ router.post("/:drugId/preview", (req, res) => {
     protected_insurance_pay: protectedSettlements.summary.total_insurance_pay,
     change_types: changeTypes,
     preview_date: today,
+    rule_version: RULE_VERSION,
     drug_info: {
       id: drug.id,
       drug_code: drug.drug_code,

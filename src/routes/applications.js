@@ -2,6 +2,7 @@ const express = require("express");
 const router = express.Router();
 const db = require("../db");
 const dayjs = require("dayjs");
+const { eligibilityRules, RULE_VERSION } = require("../rules");
 
 function generateApplyNo() {
   const now = dayjs();
@@ -15,149 +16,20 @@ function generateApplyNo() {
 }
 
 function validateApplication(patientId, drugId, diagnosisId, prescriptionId) {
-  const errors = [];
-  const warnings = [];
-
-  const patient = db
-    .prepare("SELECT * FROM patients WHERE id = ?")
-    .get(patientId);
-  if (!patient) {
-    errors.push("患者不存在");
-    return { valid: false, errors, warnings, patient: null, drug: null };
-  }
-
-  if (patient.insurance_status !== "insured") {
-    errors.push("患者参保状态异常：" + patient.insurance_status);
-  }
-
-  const drug = db.prepare("SELECT * FROM drugs WHERE id = ?").get(drugId);
-  if (!drug) {
-    errors.push("药品不存在");
-    return { valid: false, errors, warnings, patient, drug: null };
-  }
-
-  const today = dayjs().format("YYYY-MM-DD");
-  if (!drug.is_active) {
-    errors.push("药品已暂停使用，原因：" + (drug.suspension_reason || "未知"));
-  }
-  if (drug.start_date && drug.start_date > today) {
-    errors.push("药品单独支付尚未生效，生效日期：" + drug.start_date);
-  }
-  if (drug.end_date && drug.end_date < today) {
-    errors.push("药品单独支付已过期，截止日期：" + drug.end_date);
-  }
-
-  if (diagnosisId) {
-    const diagnosis = db
-      .prepare(
-        "SELECT * FROM patient_diagnoses WHERE id = ? AND patient_id = ?",
-      )
-      .get(diagnosisId, patientId);
-    if (!diagnosis) {
-      errors.push("诊断记录不存在");
-    } else {
-      const indications = db
-        .prepare(
-          "SELECT * FROM drug_indications WHERE drug_id = ? AND disease_code = ?",
-        )
-        .get(drugId, diagnosis.disease_code);
-      if (!indications) {
-        errors.push("诊断病种不在该药品适用范围内");
-      }
-      if (!diagnosis.is_confirmed) {
-        warnings.push("诊断尚未经过确诊");
-      }
-    }
-  } else {
-    errors.push("缺少诊断信息");
-  }
-
-  if (prescriptionId) {
-    const prescription = db
-      .prepare("SELECT * FROM prescriptions WHERE id = ? AND patient_id = ?")
-      .get(prescriptionId, patientId);
-    if (!prescription) {
-      errors.push("处方不存在");
-    } else {
-      if (prescription.drug_id !== parseInt(drugId)) {
-        errors.push("处方药品与申请药品不一致");
-      }
-      if (prescription.status !== "valid") {
-        errors.push("处方状态异常：" + prescription.status);
-      }
-      if (prescription.expire_date && prescription.expire_date < today) {
-        errors.push("处方已过期");
-      }
-
-      if (prescription.institution_id) {
-        const drugInstitution = db
-          .prepare(
-            "SELECT * FROM drug_institutions WHERE drug_id = ? AND institution_id = ?",
-          )
-          .get(drugId, prescription.institution_id);
-        if (!drugInstitution) {
-          warnings.push("处方开具机构不在该药品定点机构范围内");
-        }
-      }
-    }
-  }
-
-  const existingApproved = db
-    .prepare(
-      `
-    SELECT * FROM separate_payment_applications 
-    WHERE patient_id = ? AND drug_id = ? AND status = 'approved'
-    AND (effective_end_date IS NULL OR effective_end_date >= ?)
-  `,
-    )
-    .all(patientId, drugId, today);
-
-  if (existingApproved.length > 0) {
-    warnings.push("该患者已有有效的单独支付资格");
-  }
-
-  const yearStart = dayjs().startOf("year").format("YYYY-MM-DD");
-  const yearEnd = dayjs().endOf("year").format("YYYY-MM-DD");
-
-  const yearSettlements = db
-    .prepare(
-      `
-    SELECT COUNT(*) as cnt, SUM(total_amount) as total_amount, SUM(insurance_pay) as insurance_pay
-    FROM separate_payment_settlements s
-    JOIN separate_payment_applications a ON s.application_id = a.id
-    WHERE a.patient_id = ? AND a.drug_id = ? 
-    AND s.settle_date BETWEEN ? AND ?
-    AND s.is_settled = 1 AND s.settle_type = 'normal'
-  `,
-    )
-    .get(patientId, drugId, yearStart, yearEnd);
-
-  if (
-    drug.max_amount_per_year &&
-    yearSettlements.total_amount >= drug.max_amount_per_year
-  ) {
-    warnings.push("本年度该药品费用已达年度限额");
-  }
-
-  const historyRecords = db
-    .prepare(
-      `
-    SELECT COUNT(*) as cnt FROM reimbursement_records 
-    WHERE patient_id = ? AND drug_id = ? AND payment_type != 'separate'
-  `,
-    )
-    .get(patientId, drugId);
-
-  if (historyRecords.cnt > 0) {
-    warnings.push("患者既往有该药品的普通报销记录，请核对是否需调整");
-  }
+  const result = eligibilityRules.validateApplication(
+    patientId,
+    drugId,
+    diagnosisId,
+    prescriptionId,
+  );
 
   return {
-    valid: errors.length === 0,
-    errors,
-    warnings,
-    patient,
-    drug,
+    valid: result.valid,
+    errors: result.errors,
+    warnings: result.warnings,
+    patient: result.patient,
+    drug: result.drug,
+    rule_version: RULE_VERSION,
   };
 }
 

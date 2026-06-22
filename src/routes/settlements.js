@@ -2,6 +2,12 @@ const express = require("express");
 const router = express.Router();
 const db = require("../db");
 const dayjs = require("dayjs");
+const {
+  settlementRules,
+  limitRules,
+  reversalRules,
+  RULE_VERSION,
+} = require("../rules");
 
 function generateSettleNo() {
   const now = dayjs();
@@ -25,6 +31,21 @@ function generateRecordNo() {
   return prefix + String(count + 1).padStart(4, "0");
 }
 
+function validateSettlement(applicationId, institutionId, settleDate) {
+  const result = settlementRules.validateSettlement(
+    applicationId,
+    institutionId,
+    settleDate,
+  );
+  return {
+    valid: result.valid,
+    errors: result.errors,
+    warnings: result.warnings,
+    application: result.application,
+    rule_version: RULE_VERSION,
+  };
+}
+
 function calculateBenefit(
   drug,
   totalAmount,
@@ -34,160 +55,20 @@ function calculateBenefit(
   patientChronicLimit,
   patientChronicUsed,
 ) {
-  const result = {
-    total_amount: totalAmount,
-    deductible_amount: 0,
-    deductible_used_before: yearUsedDeductible || 0,
-    deductible_remaining: 0,
-    payment_base: 0,
-    insurance_pay: 0,
-    self_pay: 0,
-    payment_ratio: drug.payment_ratio || 0,
-    occupy_chronic_amount: 0,
-    exceed_limit: false,
-    exceed_limit_amount: 0,
-    warnings: [],
-  };
-
-  if (drug.deductible && drug.deductible > 0) {
-    const usedDed = yearUsedDeductible || 0;
-    const remainingDed = Math.max(0, drug.deductible - usedDed);
-    result.deductible_remaining = remainingDed;
-    if (remainingDed > 0) {
-      result.deductible_amount = Math.min(remainingDed, totalAmount);
-    }
-  }
-
-  result.payment_base = Math.max(0, totalAmount - result.deductible_amount);
-
-  let remainingLimit = Infinity;
-  if (drug.max_amount_per_year && drug.max_amount_per_year > 0) {
-    remainingLimit = Math.max(0, drug.max_amount_per_year - yearUsedAmount);
-  }
-
-  if (result.payment_base > remainingLimit) {
-    result.exceed_limit = true;
-    result.exceed_limit_amount = result.payment_base - remainingLimit;
-    result.warnings.push(
-      "超出年度限额 " + result.exceed_limit_amount.toFixed(2) + " 元",
-    );
-    result.payment_base = remainingLimit;
-  }
-
-  if (drug.max_times_per_year && drug.max_times_per_year > 0) {
-    if (yearUsedCount >= drug.max_times_per_year) {
-      result.warnings.push("已达年度最高结算次数");
-      result.insurance_pay = 0;
-      result.self_pay = totalAmount;
-      result.payment_base = 0;
-      return result;
-    }
-  }
-
-  result.insurance_pay = parseFloat(
-    (result.payment_base * result.payment_ratio).toFixed(2),
+  const { benefitRules } = require("../rules");
+  return benefitRules.calculate(
+    drug,
+    totalAmount,
+    {
+      total_amount: yearUsedAmount,
+      cnt: yearUsedCount,
+      deductible_used: yearUsedDeductible,
+    },
+    {
+      total: patientChronicLimit,
+      used: patientChronicUsed,
+    },
   );
-  result.self_pay = parseFloat((totalAmount - result.insurance_pay).toFixed(2));
-
-  if (drug.occupy_chronic_limit && drug.occupy_chronic_limit === 1) {
-    const ratio = drug.chronic_limit_ratio || 1.0;
-    result.occupy_chronic_amount = parseFloat(
-      (result.insurance_pay * ratio).toFixed(2),
-    );
-
-    const chronicRemaining = patientChronicLimit - patientChronicUsed;
-    if (
-      result.occupy_chronic_amount > chronicRemaining &&
-      chronicRemaining > 0
-    ) {
-      result.warnings.push("本次占用将超出普通慢性病限额");
-    }
-  }
-
-  return result;
-}
-
-function validateSettlement(applicationId, institutionId, settleDate) {
-  const errors = [];
-  const warnings = [];
-
-  const application = db
-    .prepare(
-      `
-    SELECT a.*, p.name as patient_name, p.id_card, p.insurance_status,
-           p.chronic_limit_total, p.chronic_limit_used,
-           d.*
-    FROM separate_payment_applications a
-    JOIN patients p ON a.patient_id = p.id
-    JOIN drugs d ON a.drug_id = d.id
-    WHERE a.id = ?
-  `,
-    )
-    .get(applicationId);
-
-  if (!application) {
-    errors.push("申请记录不存在");
-    return { valid: false, errors, warnings, application: null };
-  }
-
-  if (application.status !== "approved") {
-    errors.push("申请状态不是已通过，当前状态：" + application.status);
-  }
-
-  const settleDt = settleDate || dayjs().format("YYYY-MM-DD");
-
-  if (
-    application.effective_start_date &&
-    settleDt < application.effective_start_date
-  ) {
-    errors.push(
-      "结算日期早于待遇生效日期：" + application.effective_start_date,
-    );
-  }
-
-  if (
-    application.effective_end_date &&
-    settleDt > application.effective_end_date
-  ) {
-    errors.push("结算日期晚于待遇截止日期：" + application.effective_end_date);
-  }
-
-  if (application.insurance_status !== "insured") {
-    warnings.push("患者参保状态：" + application.insurance_status);
-  }
-
-  if (!application.is_active) {
-    warnings.push(
-      "药品已暂停，暂停原因：" + (application.suspension_reason || "未知"),
-    );
-  }
-
-  if (application.start_date && settleDt < application.start_date) {
-    errors.push("药品单独支付尚未生效：" + application.start_date);
-  }
-
-  if (application.end_date && settleDt > application.end_date) {
-    errors.push("药品单独支付已过期：" + application.end_date);
-  }
-
-  if (institutionId) {
-    const drugInst = db
-      .prepare(
-        "SELECT * FROM drug_institutions WHERE drug_id = ? AND institution_id = ?",
-      )
-      .get(application.drug_id, institutionId);
-
-    if (!drugInst) {
-      warnings.push("结算机构不在该药品定点机构范围内");
-    }
-  }
-
-  return {
-    valid: errors.length === 0,
-    errors,
-    warnings,
-    application,
-  };
 }
 
 router.get("/calculate", (req, res) => {
@@ -408,63 +289,19 @@ router.post("/", (req, res) => {
       settleDt,
     );
 
-    if (benefit.occupy_chronic_amount > 0) {
-      db.prepare(
-        `
-        UPDATE patients SET 
-          chronic_limit_used = chronic_limit_used + ?,
-          updated_at = CURRENT_TIMESTAMP
-        WHERE id = ?
-      `,
-      ).run(benefit.occupy_chronic_amount, app.patient_id);
-    }
+    limitRules.updateChronicLimit(
+      app.patient_id,
+      benefit.occupy_chronic_amount,
+      false,
+    );
 
-    const existingSummary = db
-      .prepare(
-        "SELECT id FROM annual_benefit_summary WHERE patient_id = ? AND drug_id = ? AND year = ?",
-      )
-      .get(app.patient_id, app.drug_id, year);
-
-    if (existingSummary) {
-      db.prepare(
-        `
-        UPDATE annual_benefit_summary SET
-          total_amount = total_amount + ?,
-          insurance_pay = insurance_pay + ?,
-          self_pay = self_pay + ?,
-          deductible_used = deductible_used + ?,
-          settle_count = settle_count + 1,
-          chronic_occupied_amount = chronic_occupied_amount + ?,
-          updated_at = CURRENT_TIMESTAMP
-        WHERE id = ?
-      `,
-      ).run(
-        benefit.total_amount,
-        benefit.insurance_pay,
-        benefit.self_pay,
-        benefit.deductible_amount,
-        benefit.occupy_chronic_amount,
-        existingSummary.id,
-      );
-    } else {
-      db.prepare(
-        `
-        INSERT INTO annual_benefit_summary (
-          patient_id, drug_id, year, total_amount, insurance_pay,
-          self_pay, deductible_used, settle_count, chronic_occupied_amount
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
-      `,
-      ).run(
-        app.patient_id,
-        app.drug_id,
-        year,
-        benefit.total_amount,
-        benefit.insurance_pay,
-        benefit.self_pay,
-        benefit.deductible_amount,
-        benefit.occupy_chronic_amount,
-      );
-    }
+    limitRules.updateAnnualSummary(
+      app.patient_id,
+      app.drug_id,
+      year,
+      benefit,
+      false,
+    );
 
     if (prescription_id) {
       db.prepare(
@@ -614,32 +451,28 @@ router.get("/:id", (req, res) => {
 router.post("/:id/refund", (req, res) => {
   const { refund_date, reason } = req.body;
 
-  const original = db
-    .prepare(
-      "SELECT * FROM separate_payment_settlements WHERE id = ? AND is_settled = 1",
-    )
-    .get(req.params.id);
+  const validation = reversalRules.validateOriginalSettlement(req.params.id);
 
-  if (!original) {
+  if (!validation.valid) {
     return res.json({
-      code: 404,
-      message: "结算记录不存在或已冲销",
+      code: validation.original ? 400 : 404,
+      message: validation.errors.join("；"),
       data: null,
     });
   }
 
-  if (original.settle_type !== "normal") {
-    return res.json({
-      code: 400,
-      message: "只有正常结算记录才能冲销",
-      data: null,
-    });
-  }
+  const original = validation.original;
 
   const transaction = db.transaction(() => {
     const settleNo = generateSettleNo();
     const refundDt = refund_date || dayjs().format("YYYY-MM-DD");
-    const year = dayjs(refundDt).year();
+    const year = dayjs(original.settle_date).year();
+
+    const reversalData = reversalRules.createReversalData(
+      original,
+      refundDt,
+      reason,
+    );
 
     db.prepare(
       `
@@ -658,19 +491,19 @@ router.post("/:id/refund", (req, res) => {
       original.drug_id,
       original.institution_id,
       original.prescription_id,
-      refundDt,
+      reversalData.settle_date,
       original.drug_spec,
-      -original.quantity,
+      reversalData.quantity,
       original.unit_price,
-      -original.total_amount,
-      -original.deductible_amount,
-      -original.payment_base,
-      -original.insurance_pay,
-      -original.self_pay,
+      reversalData.total_amount,
+      reversalData.deductible_amount,
+      reversalData.payment_base,
+      reversalData.insurance_pay,
+      reversalData.self_pay,
       original.payment_ratio,
-      -original.occupy_chronic_amount,
+      reversalData.occupy_chronic_amount,
       original.id,
-      "冲销：" + (reason || "政策调整") + "；原结算号：" + original.settle_no,
+      reversalData.remark,
     );
 
     const recordNo = generateRecordNo();
@@ -686,57 +519,27 @@ router.post("/:id/refund", (req, res) => {
       original.patient_id,
       original.drug_id,
       original.institution_id,
-      -original.total_amount,
-      -original.insurance_pay,
-      -original.self_pay,
-      refundDt,
+      reversalData.total_amount,
+      reversalData.insurance_pay,
+      reversalData.self_pay,
+      reversalData.settle_date,
     );
 
-    if (original.occupy_chronic_amount > 0) {
-      db.prepare(
-        `
-        UPDATE patients SET 
-          chronic_limit_used = MAX(0, chronic_limit_used - ?),
-          updated_at = CURRENT_TIMESTAMP
-        WHERE id = ?
-      `,
-      ).run(original.occupy_chronic_amount, original.patient_id);
-    }
+    limitRules.updateChronicLimit(
+      original.patient_id,
+      original.occupy_chronic_amount,
+      true,
+    );
 
-    const summary = db
-      .prepare(
-        "SELECT id FROM annual_benefit_summary WHERE patient_id = ? AND drug_id = ? AND year = ?",
-      )
-      .get(
-        original.patient_id,
-        original.drug_id,
-        dayjs(original.settle_date).year(),
-      );
+    limitRules.updateAnnualSummary(
+      original.patient_id,
+      original.drug_id,
+      year,
+      original,
+      true,
+    );
 
-    if (summary) {
-      db.prepare(
-        `
-        UPDATE annual_benefit_summary SET
-          total_amount = total_amount - ?,
-          insurance_pay = insurance_pay - ?,
-          self_pay = self_pay - ?,
-          deductible_used = MAX(0, deductible_used - ?),
-          settle_count = settle_count - 1,
-          chronic_occupied_amount = chronic_occupied_amount - ?,
-          updated_at = CURRENT_TIMESTAMP
-        WHERE id = ?
-      `,
-      ).run(
-        original.total_amount,
-        original.insurance_pay,
-        original.self_pay,
-        original.deductible_amount,
-        original.occupy_chronic_amount,
-        summary.id,
-      );
-    }
-
-    return { settle_no: settleNo };
+    return { settle_no: settleNo, rule_version: RULE_VERSION };
   });
 
   try {
