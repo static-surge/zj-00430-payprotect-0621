@@ -15,7 +15,8 @@ function seed() {
             DELETE FROM drug_institutions;
             DELETE FROM drug_indications;
             DELETE FROM drugs;
-            DELETE FROM institutions;`);
+            DELETE FROM institutions;
+            DELETE FROM sqlite_sequence;`);
 
     const insertInstitution = db.prepare(`
       INSERT INTO institutions (code, name, type, level, address, phone, status)
@@ -800,7 +801,7 @@ function seed() {
     console.log("  机构:", 6, "家");
     console.log("  药品:", 4, "种");
     console.log("  患者:", 5, "人");
-    console.log("  申请:", 5, "条（3条已通过、2条待审核、1条已退回）");
+    console.log("  申请:", 5, "条（2条已通过、2条待审核、1条已退回）");
     console.log("  结算记录:", 1, "条");
   });
 

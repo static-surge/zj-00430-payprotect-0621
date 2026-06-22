@@ -7,7 +7,9 @@
     "start": "node src/app.js",
     "dev": "node --watch src/app.js",
     "init-db": "node src/db/init.js",
-    "seed": "node src/db/seed.js"
+    "seed": "node src/db/seed.js",
+    "self-check": "node src/scripts/self-check.js",
+    "self-check:full": "npm run seed && npm run self-check"
   },
   "dependencies": {
     "express": "^4.19.2",
