@@ -21,6 +21,7 @@ app.get("/", (req, res) => {
       applications: "/api/applications",
       settlements: "/api/settlements",
       statistics: "/api/statistics",
+      policy_preview: "/api/policy-preview",
     },
   });
 });
@@ -48,6 +49,7 @@ app.use("/api/patients", require("./routes/patients"));
 app.use("/api/applications", require("./routes/applications"));
 app.use("/api/settlements", require("./routes/settlements"));
 app.use("/api/statistics", require("./routes/statistics"));
+app.use("/api/policy-preview", require("./routes/policy-preview"));
 
 app.use((err, req, res, next) => {
   console.error("Server Error:", err);
@@ -82,6 +84,7 @@ app.listen(PORT, () => {
   console.log("  · 申请审核     - /api/applications");
   console.log("  · 购药结算     - /api/settlements");
   console.log("  · 统计分析     - /api/statistics");
+  console.log("  · 政策调整预检 - /api/policy-preview");
   console.log("=".repeat(60));
 });
 
