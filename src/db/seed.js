@@ -769,8 +769,8 @@ function seed() {
 
     const insertAnnualSummary = db.prepare(`
       INSERT INTO annual_benefit_summary (patient_id, drug_id, year, 
-        total_amount, insurance_pay, self_pay, settle_count, chronic_occupied_amount)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        total_amount, insurance_pay, self_pay, deductible_used, settle_count, chronic_occupied_amount)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     insertAnnualSummary.run(
@@ -780,6 +780,7 @@ function seed() {
       69700.0,
       55760.0,
       13940.0,
+      0,
       1,
       0,
     );
@@ -790,6 +791,7 @@ function seed() {
       25000.0,
       10500.0,
       14500.0,
+      0,
       2,
       25000.0,
     );

@@ -229,6 +229,7 @@ CREATE TABLE IF NOT EXISTS annual_benefit_summary (
   total_amount DECIMAL(12,2) DEFAULT 0,
   insurance_pay DECIMAL(12,2) DEFAULT 0,
   self_pay DECIMAL(12,2) DEFAULT 0,
+  deductible_used DECIMAL(12,2) DEFAULT 0,
   settle_count INTEGER DEFAULT 0,
   chronic_occupied_amount DECIMAL(12,2) DEFAULT 0,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,

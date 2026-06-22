@@ -30,12 +30,15 @@ function calculateBenefit(
   totalAmount,
   yearUsedAmount,
   yearUsedCount,
+  yearUsedDeductible,
   patientChronicLimit,
   patientChronicUsed,
 ) {
   const result = {
     total_amount: totalAmount,
     deductible_amount: 0,
+    deductible_used_before: yearUsedDeductible || 0,
+    deductible_remaining: 0,
     payment_base: 0,
     insurance_pay: 0,
     self_pay: 0,
@@ -47,8 +50,11 @@ function calculateBenefit(
   };
 
   if (drug.deductible && drug.deductible > 0) {
-    if (yearUsedAmount === 0) {
-      result.deductible_amount = Math.min(drug.deductible, totalAmount);
+    const usedDed = yearUsedDeductible || 0;
+    const remainingDed = Math.max(0, drug.deductible - usedDed);
+    result.deductible_remaining = remainingDed;
+    if (remainingDed > 0) {
+      result.deductible_amount = Math.min(remainingDed, totalAmount);
     }
   }
 
@@ -225,7 +231,8 @@ router.get("/calculate", (req, res) => {
       `
     SELECT COUNT(*) as cnt, COALESCE(SUM(total_amount), 0) as total_amount,
            COALESCE(SUM(insurance_pay), 0) as insurance_pay,
-           COALESCE(SUM(occupy_chronic_amount), 0) as occupy_chronic_amount
+           COALESCE(SUM(occupy_chronic_amount), 0) as occupy_chronic_amount,
+           COALESCE(SUM(deductible_amount), 0) as deductible_used
     FROM separate_payment_settlements
     WHERE application_id = ? 
     AND settle_date BETWEEN ? AND ?
@@ -239,6 +246,7 @@ router.get("/calculate", (req, res) => {
     totalAmount,
     yearStats.total_amount,
     yearStats.cnt,
+    yearStats.deductible_used,
     app.chronic_limit_total || 0,
     app.chronic_limit_used || 0,
   );
@@ -254,6 +262,12 @@ router.get("/calculate", (req, res) => {
         count: yearStats.cnt,
         insurance_pay: yearStats.insurance_pay,
         chronic_occupied: yearStats.occupy_chronic_amount,
+        deductible_used: yearStats.deductible_used,
+        deductible_total: app.deductible || 0,
+        deductible_remaining_before: Math.max(
+          0,
+          (app.deductible || 0) - (yearStats.deductible_used || 0),
+        ),
       },
       year_limit: {
         max_amount: app.max_amount_per_year,
@@ -320,7 +334,8 @@ router.post("/", (req, res) => {
         `
       SELECT COUNT(*) as cnt, COALESCE(SUM(total_amount), 0) as total_amount,
              COALESCE(SUM(insurance_pay), 0) as insurance_pay,
-             COALESCE(SUM(occupy_chronic_amount), 0) as occupy_chronic_amount
+             COALESCE(SUM(occupy_chronic_amount), 0) as occupy_chronic_amount,
+             COALESCE(SUM(deductible_amount), 0) as deductible_used
       FROM separate_payment_settlements
       WHERE application_id = ? 
       AND settle_date BETWEEN ? AND ?
@@ -334,6 +349,7 @@ router.post("/", (req, res) => {
       totalAmount,
       yearStats.total_amount,
       yearStats.cnt,
+      yearStats.deductible_used,
       app.chronic_limit_total || 0,
       app.chronic_limit_used || 0,
     );
@@ -416,6 +432,7 @@ router.post("/", (req, res) => {
           total_amount = total_amount + ?,
           insurance_pay = insurance_pay + ?,
           self_pay = self_pay + ?,
+          deductible_used = deductible_used + ?,
           settle_count = settle_count + 1,
           chronic_occupied_amount = chronic_occupied_amount + ?,
           updated_at = CURRENT_TIMESTAMP
@@ -425,6 +442,7 @@ router.post("/", (req, res) => {
         benefit.total_amount,
         benefit.insurance_pay,
         benefit.self_pay,
+        benefit.deductible_amount,
         benefit.occupy_chronic_amount,
         existingSummary.id,
       );
@@ -433,8 +451,8 @@ router.post("/", (req, res) => {
         `
         INSERT INTO annual_benefit_summary (
           patient_id, drug_id, year, total_amount, insurance_pay,
-          self_pay, settle_count, chronic_occupied_amount
-        ) VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+          self_pay, deductible_used, settle_count, chronic_occupied_amount
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
       `,
       ).run(
         app.patient_id,
@@ -443,6 +461,7 @@ router.post("/", (req, res) => {
         benefit.total_amount,
         benefit.insurance_pay,
         benefit.self_pay,
+        benefit.deductible_amount,
         benefit.occupy_chronic_amount,
       );
     }
@@ -701,6 +720,7 @@ router.post("/:id/refund", (req, res) => {
           total_amount = total_amount - ?,
           insurance_pay = insurance_pay - ?,
           self_pay = self_pay - ?,
+          deductible_used = MAX(0, deductible_used - ?),
           settle_count = settle_count - 1,
           chronic_occupied_amount = chronic_occupied_amount - ?,
           updated_at = CURRENT_TIMESTAMP
@@ -710,6 +730,7 @@ router.post("/:id/refund", (req, res) => {
         original.total_amount,
         original.insurance_pay,
         original.self_pay,
+        original.deductible_amount,
         original.occupy_chronic_amount,
         summary.id,
       );

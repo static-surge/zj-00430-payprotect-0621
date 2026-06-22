@@ -36,7 +36,8 @@ router.get("/overview", (req, res) => {
       COALESCE(SUM(s.total_amount), 0) as total_amount,
       COALESCE(SUM(s.insurance_pay), 0) as insurance_pay,
       COALESCE(SUM(s.self_pay), 0) as self_pay,
-      COALESCE(SUM(s.occupy_chronic_amount), 0) as chronic_occupied
+      COALESCE(SUM(s.occupy_chronic_amount), 0) as chronic_occupied,
+      COALESCE(SUM(s.deductible_amount), 0) as total_deductible
     FROM separate_payment_settlements s
     WHERE s.is_settled = 1 AND s.settle_type = 'normal'
     ${drug_id ? " AND s.drug_id = ?" : ""}
@@ -104,6 +105,7 @@ router.get("/overview", (req, res) => {
         insurance_pay: settlementStats.insurance_pay,
         self_pay: settlementStats.self_pay,
         chronic_occupied: settlementStats.chronic_occupied,
+        total_deductible: settlementStats.total_deductible,
         average_per_patient:
           settlementStats.patient_count > 0
             ? parseFloat(
